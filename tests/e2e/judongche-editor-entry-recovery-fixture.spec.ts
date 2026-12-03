@@ -50,6 +50,119 @@ async function editor(
   };
 }
 
+for (const change of ['history', 'reload', 'other-route-and-back'] as const) {
+  test(`initial editor document capture handles ${change}`, async ({
+    context,
+    page,
+  }) => {
+    const { pages, fixture } = await editor(context, page);
+    const capture = page.evaluateHandle.bind(page);
+    let triggered = false;
+    page.evaluateHandle = new Proxy(capture, {
+      async apply(target, receiver, args) {
+        if (!triggered && page.url().endsWith('/Article')) {
+          triggered = true;
+          if (change === 'reload') await page.reload();
+          else
+            await page.evaluate((kind) => {
+              const original = location.href;
+              if (kind === 'other-route-and-back')
+                history.replaceState(null, '', '?pgc_id=501');
+              history.replaceState(null, '', original);
+            }, change);
+        }
+        return Reflect.apply(target, receiver, args);
+      },
+    });
+    const entry = pages.enterNewEditor(
+      'current article',
+      () => false,
+      randomUUID(),
+      true,
+    );
+    if (change === 'history') {
+      await entry;
+      await pages.fillTitle('current article');
+      await expect(page.locator('textarea')).toHaveValue('current article');
+    } else {
+      await expect(entry).rejects.toMatchObject({ reason: 'PAGE_CHANGED' });
+      await expect(page.locator('textarea')).toHaveValue('');
+    }
+    expect(triggered).toBe(true);
+    expect(fixture.saves()).toBe(0);
+  });
+}
+
+for (const navigation of [
+  'history',
+  'reload',
+  'other-route-and-back',
+] as const) {
+  test(`editor mount handles ${navigation} before the first write`, async ({
+    context,
+    page,
+  }) => {
+    const { pages, fixture } = await editor(context, page);
+    // Inject a real browser navigation at the title-control checkpoint.
+    const locate = page.locator.bind(page);
+    let triggered = false;
+    let secondUpdate = false;
+    if (navigation === 'history') {
+      const evaluate = page.evaluate.bind(page);
+      page.evaluate = new Proxy(evaluate, {
+        async apply(read, receiver, args) {
+          // The browser may send another history event while document identity
+          // is being checked. Deliver it before the pending read returns.
+          const result = await Reflect.apply(read, receiver, args);
+          if (triggered && !secondUpdate && args[1]?.asElement) {
+            secondUpdate = true;
+            await evaluate(() =>
+              history.replaceState({ settled: true }, '', location.href),
+            );
+          }
+          return result;
+        },
+      });
+    }
+    page.locator = (selector, options) => {
+      const control = locate(selector, options);
+      if (selector === 'textarea:visible' && !triggered) {
+        const wait = control.waitFor.bind(control);
+        control.waitFor = async (waitOptions) => {
+          triggered = true;
+          if (navigation === 'reload') await page.reload();
+          else
+            await page.evaluate((kind) => {
+              const url = location.href;
+              if (kind === 'other-route-and-back')
+                history.replaceState(null, '', '?pgc_id=501');
+              history.replaceState({ ready: true }, '', url);
+            }, navigation);
+          await wait(waitOptions);
+        };
+      }
+      return control;
+    };
+    const entry = pages.enterNewEditor(
+      'current article',
+      () => false,
+      randomUUID(),
+      true,
+    );
+    if (navigation === 'history') {
+      await entry;
+      expect(secondUpdate).toBe(true);
+      await pages.fillTitle('current article');
+      await expect(page.locator('textarea')).toHaveValue('current article');
+    } else {
+      await expect(entry).rejects.toMatchObject({ reason: 'PAGE_CHANGED' });
+      await expect(page.locator('textarea')).toHaveValue('');
+    }
+    expect(triggered).toBe(true);
+    expect(fixture.saves()).toBe(0);
+  });
+}
+
 for (const ending of ['write', 'stop', 'failure', 'generation'] as const) {
   test(`entry observation releases page listeners on ${ending}`, async ({
     context,

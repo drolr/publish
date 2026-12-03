@@ -1,7 +1,7 @@
 import {
   inspectEditorControls,
   inspectParagraphTarget,
-  restoreEmptyParagraphCaret,
+  restoreParagraphCaret,
 } from './production-write-diagnostic';
 import { defaultUploadWaits } from './upload-waits';
 import {
@@ -41,7 +41,14 @@ import {
   entrySaveBusy,
 } from './production-editor-entry';
 import { randomUUID } from 'node:crypto';
-import type { Page, ElementHandle, Request, Response } from 'playwright-core';
+import type {
+  Page,
+  ElementHandle,
+  JSHandle,
+  Request,
+  Response,
+  CDPSession,
+} from 'playwright-core';
 import { errors } from 'playwright-core';
 import type { BrowserSession } from '../../automation/browser-session';
 import type { RemoteRef, StoreBinding } from '../../../contracts/draft-task';
@@ -483,6 +490,7 @@ export function productionPages(
   let expectedUrl: string | null = null;
   let revision = 0,
     expectedRevision = 0;
+  let lastOffRouteRevision = 0;
   let nativeDialog = false;
   let remote: RemoteRef | null = null;
   let title = '';
@@ -602,7 +610,9 @@ export function productionPages(
           report('editor-page-crashed', 'cause-unknown');
         });
       primary.on('framenavigated', (frame) => {
-        if (frame === primary?.mainFrame()) revision++;
+        if (frame !== boundPage.mainFrame() || primary !== boundPage) return;
+        revision++;
+        if (frame.url() !== expectedUrl) lastOffRouteRevision = revision;
       });
       primary.on('dialog', (dialog) => {
         nativeDialog = true;
@@ -701,6 +711,7 @@ export function productionPages(
     checkStop = stop,
     verifiedSelectionModal?: ElementHandle<Element>,
     ownedBodyUpload?: OwnedBodyUploadDialog,
+    mountingDocument?: JSHandle<Document>,
   ) {
     const parentPhase = phase;
     phase = 'guard-stop';
@@ -721,8 +732,27 @@ export function productionPages(
       phase = 'guard-url';
       if (p.url() !== expectedUrl) fail('PAGE_CHANGED', 'guard-url-changed');
       phase = 'guard-document-version';
-      if (revision !== expectedRevision)
-        fail('PAGE_CHANGED', 'guard-document-version-changed');
+      if (revision !== expectedRevision) {
+        // Playwright also emits framenavigated for same-URL history updates.
+        // Only the read-only mount may accept them, on the original Document.
+        if (!mountingDocument)
+          fail('PAGE_CHANGED', 'guard-document-version-changed');
+        const deadline = performance.now() + waits.editor;
+        while (revision !== expectedRevision) {
+          checkStop();
+          const observedRevision = revision;
+          if (
+            lastOffRouteRevision > expectedRevision ||
+            performance.now() >= deadline ||
+            !(await p
+              .evaluate((original) => original === document, mountingDocument)
+              .catch(() => false))
+          )
+            fail('PAGE_CHANGED', 'guard-document-version-changed');
+          // A navigation received during the read needs its own identity check.
+          expectedRevision = observedRevision;
+        }
+      }
     }
     if (!ownerConfirmedPilot) {
       phase = 'guard-store-menu';
@@ -1053,22 +1083,22 @@ export function productionPages(
   }
 
   // Ignore recovery banners. Only current editor activity can block a write.
-  async function entryIdle() {
-    const p = await guard();
+  async function entryIdle(checkPage: () => Promise<Page> = guard) {
+    const p = await checkPage();
     const observation = entryObservation;
     if (!observation || observation.page !== p)
       fail('PAGE_CHANGED', 'editor-entry-owner-missing');
     await assertSafe(p);
-    await guard();
+    await checkPage();
     await checkImageDialogs(p, 'closed');
-    await guard();
+    await checkPage();
     observation!.assertIdle();
     const cover = await readProductionLocalCover(p);
     if (bodyUploadUnsettled() || cover.pendingUploads)
       fail('PAGE_CHANGED', 'editor-entry-upload-pending');
     if (await entrySaveBusy(p))
       fail('RESULT_AMBIGUOUS', 'editor-entry-save-busy');
-    await guard();
+    await checkPage();
     observation!.assertIdle();
     stop();
   }
@@ -2120,6 +2150,13 @@ export function productionPages(
         clearEntryObservation();
         entryObservation = { ...observeEditorEntrySave(p), taskId: taskId! };
       }
+      let mountingDocument: JSHandle<Document> | undefined;
+      let entryNavigation: CDPSession | undefined;
+      let entryLoader: string | undefined;
+      let entryFrame: string | undefined;
+      let unexpectedNavigation = false;
+      const guardMount = () =>
+        guard(false, stop, undefined, undefined, mountingDocument);
       const navigate = async () => {
         stop();
         if (operatorEntry) {
@@ -2131,6 +2168,28 @@ export function productionPages(
         }
         phase = 'editor-entry-navigation';
         if (ownerConfirmedPilot) {
+          if (operatorEntry) {
+            // Chromium distinguishes a committed document from a history update.
+            // Observe the initial commit before goto so a reload during handle
+            // acquisition cannot silently become the accepted editor document.
+            entryNavigation = await p.context().newCDPSession(p);
+            await entryNavigation.send('Page.enable');
+            entryNavigation.on('Page.frameNavigated', ({ frame }) => {
+              if (frame.parentId) return;
+              if (entryLoader || frame.url !== origin + paths.editor)
+                unexpectedNavigation = true;
+              entryFrame = frame.id;
+              entryLoader = frame.loaderId;
+            });
+            entryNavigation.on(
+              'Page.navigatedWithinDocument',
+              ({ frameId, url }) => {
+                if (frameId === entryFrame && url !== origin + paths.editor)
+                  unexpectedNavigation = true;
+              },
+            );
+            stop();
+          }
           // The owner supplies the target. Use the editor's observed normal URL;
           // unrelated navigation/header markup is not an execution prerequisite.
           await p.goto(origin + paths.editor, {
@@ -2180,6 +2239,19 @@ export function productionPages(
         contextKey = randomUUID();
         expectedUrl = p.url();
         expectedRevision = revision;
+        if (operatorEntry) {
+          mountingDocument = await p.evaluateHandle(() => document);
+          const { frameTree } =
+            await entryNavigation!.send('Page.getFrameTree');
+          if (
+            !entryLoader ||
+            unexpectedNavigation ||
+            frameTree.frame.loaderId !== entryLoader ||
+            frameTree.frame.url !== expectedUrl ||
+            lastOffRouteRevision > expectedRevision
+          )
+            fail('PAGE_CHANGED', 'guard-document-version-changed');
+        }
         remote = null;
         // SPA URL changes precede editor mount. Wait for the actual controls,
         // then retain the strict empty-content check before any write.
@@ -2209,14 +2281,14 @@ export function productionPages(
             editorMount.bodyFirstVisibleMs ??= editorMount.elapsedMs;
         };
         phase = 'editor-entry-ready';
-        await guard();
+        await guardMount();
         // Slow dashboard assets may still be loading after the editor mounts.
         // Check session and stop between short waits without repeating navigation.
         const waitForControl = async (selector: string) => {
           const control = p.locator(selector);
           const deadline = performance.now() + budgetMs;
           for (;;) {
-            await guard();
+            await guardMount();
             await sampleControls();
             const remaining = deadline - performance.now();
             if (remaining <= 0)
@@ -2249,7 +2321,7 @@ export function productionPages(
       try {
         await navigate();
         if (operatorEntry) {
-          await entryIdle();
+          await entryIdle(guardMount);
           activeTask = taskId!;
           return;
         }
@@ -2347,6 +2419,9 @@ export function productionPages(
       } catch (error) {
         clearEntryObservation();
         throw error;
+      } finally {
+        await entryNavigation?.detach().catch(() => {});
+        await mountingDocument?.dispose();
       }
     },
     async fillTitle(text) {
@@ -2444,19 +2519,27 @@ export function productionPages(
         await guardTask();
         let result = await sampleTarget(stage);
         stop();
-        if (stage === 'after-click' && result === 'editor-unfocused') {
+        if (
+          result === 'editor-unfocused' &&
+          (stage === 'after-click' || stage === 'after-paste')
+        ) {
           await guardTask();
           mark('restore-tail-focus');
-          const positioned = await p.evaluate(restoreEmptyParagraphCaret, {
+          const positioned = await p.evaluate(restoreParagraphCaret, {
             index: targetIndex,
             root,
             target,
             selector: bodySelector,
             placeholder: emptyEditorPlaceholderSelector,
+            written: stage === 'after-paste' ? expected : null,
           });
           if (positioned) {
             await guardTask();
-            result = await sampleTarget('after-focus-restore');
+            result = await sampleTarget(
+              stage === 'after-paste'
+                ? 'after-written-focus-restore'
+                : 'after-focus-restore',
+            );
             stop();
           }
         }
@@ -2615,7 +2698,6 @@ export function productionPages(
           uploadOperation.contextKey === contextKey &&
           uploadOperation.taskId === activeTask;
         const outcome = await uploadBodyImage({
-          allowPreviewReload: index === 1,
           waits,
           page: p,
           bytes,

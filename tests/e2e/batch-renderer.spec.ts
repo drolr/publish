@@ -423,7 +423,7 @@ test('remount reads an existing batch without starting it again', async ({
   ).toEqual(['prepare', 'start']);
 });
 
-test('finishing an interrupted batch displays the returned stopped state without resubmission', async ({
+test('a finished interrupted batch can release its own paused article and archive without reset', async ({
   page,
 }) => {
   await boot(page);
@@ -441,6 +441,12 @@ test('finishing an interrupted batch displays the returned stopped state without
       reason: 'RESULT_AMBIGUOUS' as const,
     };
     api.getCurrent = async () => view;
+    api.archiveFinishedBatch = async () => {
+      Reflect.get(window, 'batchCalls').push('archive');
+      api.getCurrent = async () => null;
+      Reflect.get(window, 'setPausedTask')(undefined);
+      return { status: 'ok', view: null };
+    };
     api.finish = async () => {
       (window as unknown as { batchCalls: string[] }).batchCalls.push('finish');
       const stopped = {
@@ -449,9 +455,10 @@ test('finishing an interrupted batch displays the returned stopped state without
         state: 'stopped' as const,
         items: view.items.map((item) => ({
           ...item,
-          state: 'stopped' as const,
+          state: 'needs_human' as const,
+          taskId: current.id,
         })),
-        counts: { ...view.counts, pending: 0, stopped: 1 },
+        counts: { ...view.counts, pending: 0, needsHuman: 1 },
       };
       api.getCurrent = async () => stopped;
       return { status: 'ok', view: stopped };
@@ -460,11 +467,20 @@ test('finishing an interrupted batch displays the returned stopped state without
   await expect(page.getByText('上次批次已中断', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '结束本批次' }).click();
   await expect(page.getByText('已停止', { exact: true })).toBeVisible();
+  const archive = page.getByRole('button', { name: '移除失败批次' });
+  await page.evaluate(() => Reflect.get(window, 'setPausedTask')('other-task'));
+  await expect(archive).toBeDisabled();
+  await page.evaluate((id) => Reflect.get(window, 'setPausedTask')(id), key);
+  await archive.click();
+  await expect(archive).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: '检查批量草稿摘要' }),
+  ).toBeEnabled();
   expect(
     await page.evaluate(
       () => (window as unknown as { batchCalls: string[] }).batchCalls,
     ),
-  ).toEqual(['prepare', 'start', 'finish']);
+  ).toEqual(['prepare', 'start', 'finish', 'archive']);
 });
 test('each article keeps a separate cover warning', async ({ page }) => {
   await boot(page);

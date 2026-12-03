@@ -182,22 +182,24 @@ export function inspectParagraphTarget({
   }
 }
 
-// Reposition once before any text is written. focus() can invoke synchronous
-// page handlers, so check the exact empty nodes again before setting the caret.
-export function restoreEmptyParagraphCaret({
+// focus() can invoke synchronous handlers. Verify the same target and its
+// contents on both sides of focus before positioning the caret.
+export function restoreParagraphCaret({
   index,
   root,
   target,
   selector,
   placeholder,
+  written,
 }: {
   root: Element;
   target: Element;
   selector: string;
   placeholder: string;
   index: number;
+  written: string | null;
 }) {
-  const originalEmptyParagraph = () => {
+  const originalParagraph = () => {
     if (
       !(root instanceof HTMLElement) ||
       !root.isContentEditable ||
@@ -206,7 +208,6 @@ export function restoreEmptyParagraphCaret({
       !root.isConnected ||
       document.querySelectorAll(selector).length !== 1 ||
       document.querySelector(selector) !== root ||
-      root.lastChild !== target ||
       root.children.item(index) !== target ||
       target.tagName !== 'P' ||
       target.hasAttribute('contenteditable') ||
@@ -214,6 +215,22 @@ export function restoreEmptyParagraphCaret({
       target.hasAttribute('tabindex')
     )
       return false;
+    if (written !== null) {
+      const next = target.nextSibling;
+      const trailingParagraph =
+        next instanceof HTMLParagraphElement &&
+        next === root.lastChild &&
+        next.childNodes.length === 1 &&
+        next.firstElementChild?.matches('br.ProseMirror-trailingBreak');
+      return (
+        written.length > 0 &&
+        (next === null || trailingParagraph) &&
+        target.childNodes.length === 1 &&
+        target.firstChild?.nodeType === Node.TEXT_NODE &&
+        target.firstChild.nodeValue === written
+      );
+    }
+    if (root.lastChild !== target) return false;
     if (target.childNodes.length === 0) return true;
     if (
       target.childNodes.length === 1 &&
@@ -228,13 +245,12 @@ export function restoreEmptyParagraphCaret({
       target.textContent === '请输入正文'
     );
   };
-  if (!originalEmptyParagraph() || document.activeElement === root)
-    return false;
+  if (!originalParagraph() || document.activeElement === root) return false;
   (root as HTMLElement).focus({ preventScroll: true });
-  if (!originalEmptyParagraph() || document.activeElement !== root)
-    return false;
+  if (!originalParagraph() || document.activeElement !== root) return false;
   const selection = getSelection();
   if (!selection) return false;
-  selection.collapse(target, 0);
+  if (written === null) selection.collapse(target, 0);
+  else selection.collapse(target.firstChild, written.length);
   return true;
 }

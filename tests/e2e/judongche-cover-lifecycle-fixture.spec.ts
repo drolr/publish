@@ -251,6 +251,47 @@ test('T2 scrolls an in-viewport covered slot normally before clicking', async ({
   expect(f.saves()).toBe(0);
 });
 
+test('opens the exposed part of the cover slot when the fixed footer covers its center at the scroll limit', async ({
+  page,
+}) => {
+  const f = await lifecycle(page, 4);
+  await page.locator('.article-cover-add').evaluate((slot) => {
+    const cover = document.querySelector<HTMLElement>('#cover')!;
+    Object.assign(cover.style, {
+      position: 'absolute',
+      bottom: '0',
+      left: '20px',
+    });
+    Object.assign((slot as HTMLElement).style, {
+      width: '150px',
+      height: '105px',
+    });
+    const footer = document.createElement('div');
+    footer.className = 'footer-tip';
+    Object.assign(footer.style, {
+      position: 'fixed',
+      bottom: '0',
+      left: '0',
+      right: '0',
+      height: '65px',
+      zIndex: '3',
+    });
+    footer.onclick = () =>
+      (window as unknown as { actions: string[] }).actions.push('footer');
+    document.body.append(footer);
+    const rect = slot.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    if (
+      document.elementFromPoint(x, rect.top + rect.height / 2) !== footer ||
+      !slot.contains(document.elementFromPoint(x, rect.top + rect.height / 4))
+    )
+      throw Error('fixture geometry');
+  });
+  await f.driver.open('single');
+  expect(await f.actions()).toEqual(['open']);
+  expect(f.saves()).toBe(0);
+});
+
 for (const opened of [true, false]) {
   test(`T2 reconciles a click timeout before any replay; opened=${opened}`, async ({
     page,
@@ -366,6 +407,34 @@ for (const entry of [
     expect(f.saves()).toBe(0);
   });
 }
+
+test('cover waits for the temporary blob preview to become a remote image', async ({
+  page,
+}) => {
+  const f = await lifecycle(page);
+  await f.driver.open('single');
+  await f.driver.upload(coverInput('single').files);
+  await review(page);
+  await page.locator('[role=dialog]').evaluate(async (modal) => {
+    const input = modal.querySelector('input[type=file]') as HTMLInputElement;
+    const image = modal.querySelector('img')!;
+    image.src = URL.createObjectURL(input.files![0]);
+    await image.decode();
+    input.remove();
+  });
+  const result = f.driver.waitForUpload().catch(() => 'blocked');
+  await expect
+    .poll(() => f.diagnostics.some((d) => d.previewSourceKind === 'blob'))
+    .toBe(true);
+  expect(await f.actions()).toEqual(['open', 'upload']);
+  await page.locator('[role=dialog] img').evaluate((image) => {
+    (image as HTMLImageElement).src =
+      'https://cover-resource.invalid/cover.png';
+  });
+  expect(await result).toBe('complete');
+  await f.driver.confirm();
+  expect(await f.actions()).toEqual(['open', 'upload', 'confirm']);
+});
 
 test('cover diagnostic classifies a data preview without retaining its address', async ({
   page,

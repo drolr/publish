@@ -2139,7 +2139,7 @@ for (const index of [1, 2, 5]) {
   });
 }
 
-test('first image waits for a reloading selected preview before its sole confirmation', async ({
+test('each body image waits for a reloading selected preview before its sole confirmation', async ({
   context,
   page,
 }) => {
@@ -2151,16 +2151,22 @@ test('first image waits for a reloading selected preview before its sole confirm
     await new Promise((resolve) => setTimeout(resolve, 450));
     await route.fulfill({ contentType: 'image/png', body: png });
   });
-  await f.pages.appendImage(png, 'image/png');
-  expect(
-    f.events.some((e) =>
-      e.bodyImage?.confirmTrace?.some((s) => s.step === 'wait-preview-reload'),
-    ),
-  ).toBe(true);
+  for (const index of [1, 2]) {
+    await f.pages.appendImage(png, 'image/png');
+    expect(
+      f.events.some(
+        (e) =>
+          e.bodyImage?.index === index &&
+          e.bodyImage.confirmTrace?.some(
+            (s) => s.step === 'wait-preview-reload',
+          ),
+      ),
+    ).toBe(true);
+  }
   expect(await f.actions()).toMatchObject({
-    selected: 1,
-    confirmed: 1,
-    inserted: 1,
+    selected: 2,
+    confirmed: 2,
+    inserted: 2,
   });
 });
 test('T4 waits for active upload progress even when preview is loaded and confirm is enabled', async ({

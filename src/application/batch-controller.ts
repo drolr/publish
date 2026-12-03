@@ -567,38 +567,55 @@ export function createBatchController(deps: {
         result(storageFailed ? 'STORAGE_UNAVAILABLE' : undefined),
       );
     },
-    async archiveFinishedBatch(input) {
-      const parsed = BatchIdentityInputSchema.safeParse(input);
-      if (!parsed.success) return result('INPUT_UNSUPPORTED');
-      if (
-        running ||
-        busy ||
-        pending.size ||
-        deps.draft.isActive() ||
-        deps.draft.isBlocked()
-      )
-        return result('PLATFORM_BUSY');
-      if (storageFailed) return result('STORAGE_UNAVAILABLE');
-      const current = view();
-      if (
-        !current ||
-        current.id !== parsed.data.batchId ||
-        !['stopped', 'completed'].includes(current.state)
-      )
-        return result('INPUT_UNSUPPORTED');
-      try {
-        deps.repository.archiveFinished(
-          current.id,
-          current.revision,
-          deps.now(),
-        );
-        prepared = undefined;
-        epoch++;
-        return result();
-      } catch {
-        return result('PLATFORM_BUSY');
-      }
-    },
+    archiveFinishedBatch: (input) =>
+      track(async () => {
+        const parsed = BatchIdentityInputSchema.safeParse(input);
+        if (!parsed.success) return result('INPUT_UNSUPPORTED');
+        if (running || busy || pending.size || deps.draft.isActive())
+          return result('PLATFORM_BUSY');
+        if (storageFailed) return result('STORAGE_UNAVAILABLE');
+        const current = view();
+        if (
+          !current ||
+          current.id !== parsed.data.batchId ||
+          !['stopped', 'completed'].includes(current.state)
+        )
+          return result('INPUT_UNSUPPORTED');
+        const ticket = epoch;
+        busy = true;
+        try {
+          if (deps.draft.isBlocked()) {
+            const reason = gate();
+            if (reason) return result(reason);
+            const held = current.items.filter(
+              (item) => item.state === 'needs_human' && item.taskId,
+            );
+            if (current.state !== 'stopped' || held.length !== 1)
+              return result('PLATFORM_BUSY');
+            // The draft controller verifies the exact occupied task before it
+            // closes the owned session and durably releases that task.
+            await deps.draft.releaseHandledTask(held[0].taskId!);
+            if (ticket !== epoch) return result('STOP_REQUESTED');
+            if (deps.draft.isBlocked() || deps.draft.isActive())
+              return result('PLATFORM_BUSY');
+          }
+          deps.repository.archiveFinished(
+            current.id,
+            current.revision,
+            deps.now(),
+          );
+          prepared = undefined;
+          epoch++;
+          return result();
+        } catch (error) {
+          const reason = ReasonCodeSchema.safeParse(
+            error instanceof Error ? error.message : undefined,
+          );
+          return result(reason.success ? reason.data : 'PLATFORM_BUSY');
+        } finally {
+          busy = false;
+        }
+      }),
     async finish(input) {
       const parsed = BatchIdentityInputSchema.safeParse(input);
       if (!parsed.success) return result('INPUT_UNSUPPORTED');

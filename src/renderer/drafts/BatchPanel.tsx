@@ -24,7 +24,9 @@ const labels: Record<BatchItemView['state'], string> = {
 export function BatchPanel({
   articleKeys,
   beforeWrite,
-  blocked = false,
+  blocked: workspaceBlocked = false,
+  platformBlocked = false,
+  pausedTaskId,
   operationGeneration,
   onBlockedChange,
   coverPanel,
@@ -43,12 +45,21 @@ export function BatchPanel({
   configurationBlocked?: boolean;
   beforeWrite: () => Promise<boolean>;
   blocked?: boolean;
+  platformBlocked?: boolean;
+  pausedTaskId?: string;
   operationGeneration?: () => number;
   onBlockedChange?: (blocked: boolean) => void;
 }) {
+  const blocked = workspaceBlocked || platformBlocked;
   const [newAttempts, setNewAttempts] = useState<string[]>([]);
   const generation = operationGeneration?.() ?? 0;
   const batch = useBatch(generation);
+  const ownsPausedTask =
+    batch.view?.state === 'stopped' &&
+    !!pausedTaskId &&
+    batch.view.items.some(
+      (item) => item.state === 'needs_human' && item.taskId === pausedTaskId,
+    );
   const actionId = useRef(0);
   useEffect(() => {
     actionId.current++;
@@ -395,12 +406,22 @@ export function BatchPanel({
       {batch.view.state === 'stopped' ||
       (batch.view.state === 'completed' &&
         (batch.view.counts.failed > 0 || batch.view.counts.needsHuman > 0)) ? (
-        <button
-          disabled={busy || blocked}
-          onClick={() => void command('archiveFinishedBatch')}
-        >
-          移除失败批次
-        </button>
+        <>
+          {ownsPausedTask && (
+            <p>移除时会关闭本批次占用的专用浏览器。保存尝试记录会保留。</p>
+          )}
+          <button
+            disabled={
+              busy ||
+              workspaceBlocked ||
+              batch.unknown ||
+              (platformBlocked && !ownsPausedTask)
+            }
+            onClick={() => void command('archiveFinishedBatch')}
+          >
+            移除失败批次
+          </button>
+        </>
       ) : null}
       {['paused', 'interrupted'].includes(batch.view.state) && (
         <>

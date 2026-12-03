@@ -101,6 +101,9 @@ for (const fault of ['slot-click', 'modal-visible', 'late-picker'] as const) {
         phase: fault === 'late-picker' ? 'modal-visible' : fault,
         status: 'failed',
         exceptionCategory: 'timeout',
+        ...(fault === 'slot-click'
+          ? { clickBlocker: 'pointer-intercepted' }
+          : {}),
       });
       expect(boundaries.at(-2)).toMatchObject({
         phase: fault === 'late-picker' ? 'modal-visible' : fault,

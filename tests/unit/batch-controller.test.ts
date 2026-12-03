@@ -453,6 +453,22 @@ it('an unresolved article continues blocking new batches after the batch is fini
     }),
   ).toMatchObject({ status: 'blocked', reason: 'PLATFORM_BUSY' });
   expect(h.calls.filter((x) => x === 'execute')).toHaveLength(1);
+  const taskId = current!.items.find(
+    (item) => item.state === 'needs_human',
+  )!.taskId!;
+  const before = h.tasks.get(taskId)!;
+  expect(before.holdsPlatform).toBe(true);
+  expect(await api.archiveFinishedBatch({ batchId: current!.id })).toEqual({
+    status: 'ok',
+    view: null,
+  });
+  expect(h.tasks.get(taskId)).toMatchObject({
+    state: 'stopped_by_user',
+    holdsPlatform: false,
+    evidence: before.evidence,
+    saveAttempted: before.saveAttempted,
+  });
+  expect(h.calls.filter((x) => x === 'execute')).toHaveLength(1);
 });
 
 it('finishes an explicitly stopped ambiguous batch and permits fresh preparation without replay', async () => {

@@ -17,6 +17,8 @@ for (const fault of [
   'mount',
   'preview-error',
   'paragraph-replaced',
+  'post-paste-blur',
+  'post-paste-blur-mismatch',
   'first-focus',
   'later-focus',
   'first-focus-content',
@@ -116,6 +118,36 @@ for (const fault of [
           pages.appendParagraph('private first'),
         ).rejects.toMatchObject({ check: 'paragraph-target-changed' });
         await expect(page.locator('#body')).toHaveText('existing text');
+      }
+      return;
+    }
+    if (fault === 'post-paste-blur' || fault === 'post-paste-blur-mismatch') {
+      await pages.fillTitle('private title');
+      await pages.appendParagraph('previous');
+      await page.locator('#body').evaluate((root, mismatch) => {
+        const target = root.lastElementChild!;
+        root.addEventListener(
+          'input',
+          () => {
+            if (mismatch) target.textContent = 'changed';
+            document.querySelector('textarea')!.focus();
+          },
+          { once: true },
+        );
+      }, fault === 'post-paste-blur-mismatch');
+      if (fault === 'post-paste-blur-mismatch') {
+        await expect(pages.appendParagraph('second')).rejects.toMatchObject({
+          check: 'paragraph-target-changed',
+        });
+      } else {
+        await pages.appendParagraph('second');
+        await pages.appendParagraph('third');
+        await expect(page.locator('#body > p')).toHaveText([
+          'previous',
+          'second',
+          'third',
+          '',
+        ]);
       }
       return;
     }

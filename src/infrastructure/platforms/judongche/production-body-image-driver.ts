@@ -23,7 +23,6 @@ export type BodyImageUploadStage =
   | 'dialog-end';
 export type BodyImageUploadInput = Readonly<{
   waits?: UploadWaits;
-  allowPreviewReload?: boolean;
   page: Page;
   bytes: Uint8Array;
   mime: 'image/jpeg' | 'image/png';
@@ -598,10 +597,8 @@ export async function uploadBodyImage(
         await checkConfirmation();
         markConfirm('recheck-preview');
         if (!(await previewReady())) {
-          if (!inputOptions.allowPreviewReload)
-            fail('PAGE_CHANGED', 'body-preview-changed');
-          // A first preview can start loading again as the platform switches sources.
-          // Use the original preview deadline and preserve the remaining action budget.
+          // Switching the preview source can restart loading for any image.
+          // Keep its original deadline and the remaining confirmation budget.
           const clickBudget = remaining();
           deadline = previewDeadline;
           waitingForReload = true;

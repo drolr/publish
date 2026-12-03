@@ -74,7 +74,31 @@ export type CoverOpenDiagnostic = Readonly<{
   status: 'start' | 'returned' | 'failed';
   elapsedMs: number;
   exceptionCategory?: ReturnType<typeof exceptionCategory>;
+  clickBlocker?:
+    | 'footer'
+    | 'pointer-intercepted'
+    | 'unstable'
+    | 'not-visible'
+    | 'disabled'
+    | 'unknown';
 }>;
+function clickBlocker(error: unknown): CoverOpenDiagnostic['clickBlocker'] {
+  if (!(error instanceof Error)) return 'unknown';
+  // Keep only the last recognized actionability result. The call log itself
+  // may contain page text and must never be written to the diagnostic file.
+  for (const line of error.message.split('\n').reverse()) {
+    if (line.includes('intercepts pointer events'))
+      return line.includes('footer-tip') ? 'footer' : 'pointer-intercepted';
+    if (line.includes('element is not stable')) return 'unstable';
+    if (
+      line.includes('element is not visible') ||
+      line.includes('outside of the viewport')
+    )
+      return 'not-visible';
+    if (line.includes('element is not enabled')) return 'disabled';
+  }
+  return 'unknown';
+}
 /** Bounded terminal evidence only; never filenames, resource URLs or digests. */
 export type CoverTerminalDiagnostic = Readonly<{
   stage: 'prerequisites' | 'selection' | 'dom' | 'association';
@@ -145,6 +169,47 @@ async function same(node: NodeHandle, locator: Locator) {
     ))
   )
     fail('PAGE_CHANGED', 'cover-node-replaced');
+}
+async function coverClickPosition(slot: NodeHandle) {
+  return slot.evaluate((node) => {
+    const doc = node.ownerDocument;
+    const centerHit = (rect: DOMRect) =>
+      doc.elementFromPoint(
+        rect.left + rect.width / 2,
+        rect.top + rect.height / 2,
+      );
+    let rect = node.getBoundingClientRect();
+    if (
+      rect.top < 0 ||
+      rect.bottom > innerHeight ||
+      centerHit(rect)?.closest('.footer-tip')
+    ) {
+      node.scrollIntoView({
+        block: 'center',
+        inline: 'nearest',
+        behavior: 'instant',
+      });
+      rect = node.getBoundingClientRect();
+    }
+    const footer = centerHit(rect)?.closest('.footer-tip');
+    if (!footer) return undefined;
+    // At the bottom of the scroll range, only the top of the empty slot
+    // may be exposed. Use a point on that same retained element.
+    const x = rect.left + rect.width / 2;
+    const top = Math.max(0, rect.top + node.clientTop);
+    const bottom = Math.min(
+      innerHeight,
+      footer.getBoundingClientRect().top,
+      rect.bottom,
+    );
+    const y = (top + bottom) / 2;
+    if (bottom <= top || !node.contains(doc.elementFromPoint(x, y)))
+      return undefined;
+    return {
+      x: x - rect.left - node.clientLeft,
+      y: y - rect.top - node.clientTop,
+    };
+  });
 }
 /** Rechecked by BOTH driver and context entry. A boolean cannot own an overlay.
  * No raw page content or resource URL is returned to diagnostics. */
@@ -649,8 +714,12 @@ export function createProductionCoverDriver(
               default:
                 previewSourceKind = 'other';
             }
+            // The platform can show a local object URL before the uploaded
+            // image gets its HTTPS URL. Only the latter can pin a resource.
+            const temporaryPreview =
+              source.protocol === 'blob:' && source.origin === location.origin;
             previewSourceInvalid =
-              source.protocol !== 'https:' ||
+              (source.protocol !== 'https:' && !temporaryPreview) ||
               !!source.username ||
               !!source.password ||
               !!source.hash;
@@ -953,6 +1022,11 @@ export function createProductionCoverDriver(
             ...(status === 'failed'
               ? { exceptionCategory: exceptionCategory(error) }
               : {}),
+            ...(status === 'failed' &&
+            openPhase === 'slot-click' &&
+            exceptionCategory(error) === 'timeout'
+              ? { clickBlocker: clickBlocker(error) }
+              : {}),
           });
         } catch {
           /* Diagnostics never change the original operation or exception. */
@@ -1036,6 +1110,10 @@ export function createProductionCoverDriver(
         await guard();
         if (!(await empty(r.slots))) fail('PAGE_CHANGED', 'cover-slot-drift');
         await same(slotNode, slot);
+        const position = await coverClickPosition(slotNode);
+        await guard();
+        if (!(await empty(r.slots))) fail('PAGE_CHANGED', 'cover-slot-drift');
+        await same(slotNode, slot);
         opened = true;
         context.invalidateInspection();
         next('slot-click');
@@ -1046,7 +1124,7 @@ export function createProductionCoverDriver(
             context.clickDiagnostic,
           );
         try {
-          await slotNode.click({ timeout: waits.imageAction });
+          await slotNode.click({ position, timeout: waits.imageAction });
         } catch (error) {
           if (exceptionCategory(error) !== 'timeout') throw error;
           // A dispatched click can lose its acknowledgement. Observe only;

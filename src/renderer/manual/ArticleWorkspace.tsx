@@ -409,7 +409,7 @@ export function ArticleWorkspace() {
               editorContent.current.revision
             : undefined
         }
-        renderSections={({ singleContent, browserContent }) => (
+        renderSections={({ singleContent, browserContent, pausedTaskId }) => (
           <>
             <nav
               className="draft-mode-tabs"
@@ -525,6 +525,8 @@ export function ArticleWorkspace() {
               <div hidden={mode !== 'single'}>{singleContent}</div>
               <div hidden={mode !== 'batch'}>
                 <BatchPanel
+                  platformBlocked={platformBlocked}
+                  pausedTaskId={pausedTaskId}
                   onIssueChange={setBatchIssue}
                   onTaskStatusChange={setBatchStatus}
                   articleKeys={keys}
@@ -566,7 +568,6 @@ export function ArticleWorkspace() {
                   blocked={
                     operations.blocked ||
                     deletionBlocked ||
-                    platformBlocked ||
                     controller.blocked ||
                     cover.blocked ||
                     (selectionBlocked && !batchBlocked)

@@ -13,6 +13,7 @@ function BatchHarness() {
   const [generation, setGeneration] = useState(0);
   const [configurationBlocked, setConfigurationBlocked] = useState(false);
   const [blocked, setBlocked] = useState(false);
+  const [pausedTask, setPausedTask] = useState<string>();
   const [keys, setKeys] = useState(['11111111-1111-4111-8111-111111111111']);
   Object.assign(window, {
     changeBatchSelection: (next: string[]) => setKeys(next),
@@ -20,6 +21,7 @@ function BatchHarness() {
     freezeBatchConfiguration: (value: boolean) =>
       setConfigurationBlocked(value),
     blockBatchActions: (value: boolean) => setBlocked(value),
+    setPausedTask,
   });
   Object.assign(window, { resetBatch: () => setGeneration((v) => v + 1) });
   return (
@@ -27,6 +29,8 @@ function BatchHarness() {
       articleKeys={keys}
       configurationBlocked={configurationBlocked}
       blocked={blocked}
+      platformBlocked={!!pausedTask}
+      pausedTaskId={pausedTask}
       stopControl={fixed ? <button>停止所有未完成操作</button> : undefined}
       operationGeneration={() => generation}
       beforeWrite={async () => Reflect.get(window, 'handoverBlocked') !== true}

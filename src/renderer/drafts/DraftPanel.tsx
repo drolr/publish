@@ -43,6 +43,7 @@ export function DraftPanel({
   renderSections?: (sections: {
     singleContent: React.ReactNode;
     browserContent: React.ReactNode;
+    pausedTaskId?: string;
   }) => React.ReactNode;
 }): React.JSX.Element {
   const [healthBusy, setHealthBusy] = useState(false);
@@ -695,7 +696,15 @@ export function DraftPanel({
   return (
     <>
       {renderSections ? (
-        renderSections({ singleContent, browserContent })
+        renderSections({
+          singleContent,
+          browserContent,
+          pausedTaskId:
+            !unknown &&
+            (task?.state === 'needs_human' || task?.state === 'interrupted')
+              ? task.taskId
+              : undefined,
+        })
       ) : (
         <>
           {singleContent}
